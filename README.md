@@ -11,6 +11,7 @@ Tlachialoni es la plataforma que usa el equipo para jugar CTFs: chat, registro d
 - **Chat** con canal `#general` y un canal por cada CTF. Se pueden adjuntar archivos (se pasan P2P, hasta 64 MB), mandar **notas de voz** (hasta 5 minutos, unos 200 KB por minuto) y detecta flags automáticamente en los mensajes.
   - **Responder** a un mensaje (la cita lleva al original), **@menciones** con autocompletado (`@todos` avisa a todo el equipo; si te mencionan te llega aviso aunque estés en otra sección) y **reacciones** con iconos propios.
   - Se ve quién **está escribiendo** en el canal.
+- **Mensajes directos** entre miembros, **cifrados de extremo a extremo**: texto, archivos, imágenes y notas de voz. Se abren desde el chat (sección "Mensajes directos") o haciendo clic en un compañero en la barra lateral.
 - **CTFs**: nombre, URL, fechas, formato de flag (regex) y notas compartidas.
   - **Cuenta regresiva** en la barra lateral y en el encabezado del CTF, con avisos al empezar, a 1 hora y a 15 minutos del cierre (y notificación de escritorio si la activas).
 - **Retos** por CTF, en **lista** o en **tablero** tipo kanban (Pendiente / En progreso / Resuelto / Descartado): arrastra una tarjeta a otra columna para cambiar su estado. Al resolverlo queda registrado quién y cuándo.
@@ -70,6 +71,7 @@ El admin también puede agregar gente, poner contraseñas nuevas, ver contraseñ
 
 - El enlace personal trae solo la cuenta de esa persona: la clave del equipo y su clave de firma, cifradas con AES-GCM usando una clave derivada de **su** contraseña (PBKDF2-SHA256, 600 000 iteraciones), más una huella de la clave del admin. El directorio que llega después por P2P solo se acepta si lo firmó ese admin.
 - Los archivos y notas de voz que llegan de otro compañero se comprueban contra su huella SHA-256 antes de guardarse.
+- Los mensajes directos se cifran con AES-GCM usando una clave que solo comparten las dos personas: ECDH P-256 entre la clave de uno y la clave pública del otro (las del directorio firmado), pasada por HKDF. Los archivos privados llevan además su propia clave, que solo viaja dentro del mensaje cifrado. El resto del equipo guarda y reenvía esos mensajes (así llegan aunque el destinatario se conecte después) pero solo puede ver **quién le escribió a quién y cuándo**, no el contenido. Las reacciones están desactivadas en privado para no filtrar nada.
 - Sin usuario + contraseña válidos no se puede descifrar la clave del equipo, y sin ella no se puede entrar a la sala P2P.
 - Solo el admin puede cambiar el directorio (agregar/eliminar gente); los demás verifican su firma.
 - Lo que un miembro eliminado ya había descargado sigue en su compu (eso no se puede revocar en ningún sistema).

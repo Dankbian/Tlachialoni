@@ -102,3 +102,45 @@ export async function inflateB64u(s) {
   const ds = new Blob([unb64(s)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   return fromUtf8(new Uint8Array(await new Response(ds).arrayBuffer()));
 }
+
+// ---------- Mensajes directos cifrados de extremo a extremo ----------
+// Cada par de miembros comparte una clave: ECDH P-256 entre la clave privada de uno y la pública
+// del otro (las mismas del directorio firmado), pasada por HKDF con separación de dominio, de modo
+// que nunca se usa igual para firmar que para cifrar. Solo esos dos pueden calcularla.
+const dmKeys = new Map();
+export async function dmKey(myPriv, myUser, theirPub, theirUser) {
+  if (!theirPub?.x) throw new Error('Todavía no tengo la clave de esa persona (falta el directorio completo)');
+  const id = myPriv.x + '|' + theirPub.x + theirPub.y;
+  if (!dmKeys.has(id)) dmKeys.set(id, (async () => {
+    const priv = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: myPriv.x, y: myPriv.y, d: myPriv.d, ext: true }, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const pub = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: theirPub.x, y: theirPub.y, ext: true }, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256);
+    const base = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: utf8([myUser, theirUser].sort().join('|')), info: utf8('tlachialoni-dm-v1') },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  })());
+  const p = dmKeys.get(id);
+  p.catch(() => dmKeys.delete(id));
+  return p;
+}
+// El remitente y el destinatario van como datos autenticados: no se puede reenviar el mensaje como si fuera de otro par.
+export async function dmSeal(key, from, to, obj) {
+  const iv = randomBytes(12);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(from + '>' + to) }, key, utf8(JSON.stringify(obj)));
+  return { iv: b64(iv), ct: b64(ct) };
+}
+export async function dmOpen(key, from, to, box) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv), additionalData: utf8(from + '>' + to) }, key, unb64(box.ct));
+  return JSON.parse(fromUtf8(new Uint8Array(pt)));
+}
+// Archivos de un mensaje directo: se cifran con una clave propia que solo viaja dentro del mensaje.
+export async function sealFile(bytes) {
+  const raw = randomBytes(32), iv = randomBytes(12);
+  const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes));
+  return { ct, k: b64(raw), iv: b64(iv) };
+}
+export async function openFile(bytes, k, iv) {
+  const key = await crypto.subtle.importKey('raw', unb64(k), 'AES-GCM', false, ['decrypt']);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, bytes));
+}

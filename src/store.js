@@ -1,5 +1,8 @@
 // Registro de operaciones firmado y replicado (CRDT simple: append-only + LWW por campo).
-import { signObj, verifyObj, randomId } from './crypto.js';
+import { signObj, verifyObj, randomId, dmKey, dmSeal, dmOpen } from './crypto.js';
+
+// Canal de un mensaje directo: el mismo para los dos, sin importar quién escribe.
+export const dmChannel = (a, b) => 'dm:' + [a, b].sort().join('|');
 import { opsAll, opsPut, kvGet, kvSet } from './db.js';
 
 export class Store extends EventTarget {
@@ -10,6 +13,7 @@ export class Store extends EventTarget {
     this.vvCache = new Map();   // stream -> contiguous max seq
     this.state = emptyState();
     this.ydocs = new Map();     // notas en tiempo real: doc -> [{ id, u }] (actualizaciones de Yjs)
+    this.dmPlain = new Map();   // id de op 'dm' -> contenido descifrado (solo en memoria; solo si soy parte)
     this.dir = null; this.session = null; this.stream = null; this.mySeq = 0;
     this._rebuildTimer = null;
     this.onLocalOp = null;      // hook para la red
@@ -21,12 +25,40 @@ export class Store extends EventTarget {
     if (!dev) { dev = randomId(6); await kvSet('deviceId', dev); }
     this.stream = `${session.username}/${dev}`;
     for (const op of await opsAll()) this._index(op);
+    await this.openDms([...this.ops.values()]);
     this.mySeq = this.vvCache.get(this.stream) || 0;
     for (const s of this.seqs.get(this.stream) || []) this.mySeq = Math.max(this.mySeq, s);
     this.rebuild();
   }
 
-  setDir(dir) { this.dir = dir; this.scheduleRebuild(); }
+  setDir(dir) { this.dir = dir; this.openDms([...this.ops.values()]).then((n) => n || this.scheduleRebuild()); }
+
+  // Descifra los mensajes directos donde participo. Devuelve cuántos se abrieron (y reconstruye si hubo).
+  async openDms(ops) {
+    const me = this.session?.username; let n = 0;
+    for (const op of ops) {
+      if (op.k !== 'dm' || this.dmPlain.has(op.id) || !op.d || (op.a !== me && op.d.to !== me)) continue;
+      const other = op.a === me ? op.d.to : op.a;
+      const pub = this.dir?.members[other]?.pub;
+      if (!pub) continue; // aún sin directorio completo: se intenta de nuevo cuando llegue
+      try { this.dmPlain.set(op.id, await dmOpen(await dmKey(this.session.sk, me, pub, other), op.a, op.d.to, op.d)); }
+      catch { this.dmPlain.set(op.id, { text: '', bad: true }); }
+      n++;
+    }
+    if (n) this.scheduleRebuild();
+    return n;
+  }
+
+  // Envía un mensaje directo: el contenido sale cifrado; los demás solo ven que existe.
+  async sendDm(to, payload) {
+    const me = this.session.username;
+    const pub = this.dir.members[to]?.pub;
+    const box = await dmSeal(await dmKey(this.session.sk, me, pub, to), me, to, payload);
+    const op = await this.create('dm', { to, iv: box.iv, ct: box.ct });
+    this.dmPlain.set(op.id, payload);
+    this.rebuild();
+    return op;
+  }
 
   _index(op) {
     if (this.ops.has(op.id)) return false;
@@ -72,6 +104,7 @@ export class Store extends EventTarget {
     }
     if (fresh.length) {
       await opsPut(fresh);
+      await this.openDms(fresh);
       this._notifyY(fresh);
       // Las actualizaciones de notas no cambian el resto del estado: no hace falta reconstruir.
       if (fresh.some((o) => o.k !== 'note.y')) this.scheduleRebuild();
@@ -107,7 +140,8 @@ export class Store extends EventTarget {
     clearTimeout(this._rebuildTimer);
     const sorted = [...this.ops.values()].sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : 1));
     const st = emptyState();
-    for (const op of sorted) applyOp(st, op, this.dir);
+    const ctx = { me: this.session?.username, plain: this.dmPlain };
+    for (const op of sorted) applyOp(st, op, this.dir, ctx);
     for (const list of st.messages.values()) list.sort((a, b) => a.t - b.t);
     this.state = st;
     this.dispatchEvent(new Event('change'));
@@ -140,7 +174,7 @@ function lww(st, coll, id, fields, op, base) {
   return obj;
 }
 
-function applyOp(st, op, dir) {
+function applyOp(st, op, dir, ctx = {}) {
   const d = op.d || {};
   switch (op.k) {
     case 'msg': {
@@ -149,6 +183,16 @@ function applyOp(st, op, dir) {
       if (!list) st.messages.set(d.ch, (list = []));
       list.push({ id: op.id, a: op.a, t: op.t, text: String(d.text || '').slice(0, 20000), file: d.file || null, reply: d.reply || null });
       if (d.file) st.files.set(d.file.hash, { ...d.file, by: op.a, t: op.t, ch: d.ch });
+      return;
+    }
+    // Mensaje directo cifrado: solo aparece para el remitente y el destinatario.
+    case 'dm': {
+      if (!d.to || (op.a !== ctx.me && d.to !== ctx.me)) return;
+      const ch = dmChannel(op.a, d.to);
+      const p = ctx.plain?.get(op.id);
+      let list = st.messages.get(ch);
+      if (!list) st.messages.set(ch, (list = []));
+      list.push({ id: op.id, a: op.a, t: op.t, dm: true, text: p ? String(p.text || '').slice(0, 20000) : '', file: p?.file || null, reply: p?.reply || null, locked: !p, bad: !!p?.bad });
       return;
     }
     case 'msg.del': {

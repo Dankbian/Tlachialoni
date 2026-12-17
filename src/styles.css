@@ -638,3 +638,19 @@ tr.needhelp td:first-child{box-shadow:inset 3px 0 0 var(--red)}
 /* El logo del equipo tiene letras oscuras: un halo claro lo hace legible de noche */
 [data-theme=night] .teamfoot img,[data-theme=night] .login .logo img,[data-theme=night] .wordmark img{filter:drop-shadow(0 0 1px rgba(255,255,255,.95)) drop-shadow(0 0 5px rgba(220,240,255,.45))}
 .teamfoot{margin-top:auto}
+
+/* ---------- Mensajes directos ---------- */
+.chsect{display:flex;align-items:center;gap:5px;padding:4px 8px;margin-top:4px}
+.chsect:not(:first-child){margin-top:14px}
+.chsect .ic{width:12px;height:12px}
+.dmbtn .dmav{position:relative;display:inline-flex;flex:none}
+.dmbtn .dmav .dot{position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border:1.5px solid #fff}
+.dmbtn .dmav .dot:not(.on){background:#c4d3de}
+.chtitle .av{flex:none}
+.lockedmsg{display:inline-flex;align-items:center;gap:5px}
+.member.dmable{cursor:pointer;border-radius:10px;margin:0 -6px;padding:3px 6px}
+.member.dmable:hover{background:rgba(255,255,255,.55);box-shadow:var(--hi)}
+.member .dmbadge{order:3;margin-left:auto;background:var(--gloss-red);color:#fff;border-radius:99px;font-size:11px;font-weight:700;padding:0 7px;border:1px solid #b81c2a}
+[data-theme=night] .member.dmable:hover{background:rgba(120,190,255,.1)}
+[data-theme=night] .dmbtn .dmav .dot{border-color:#13263f}
+[data-theme=night] .dmbtn .dmav .dot:not(.on){background:#4a6680}

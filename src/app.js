@@ -1,7 +1,7 @@
 import { h, $, toast, modal, copy, confirmBox } from './ui.js';
 import { icon } from './icons.js';
 import { kvGet, kvSet, kvDel, wipeAll } from './db.js';
-import { Store } from './store.js';
+import { Store, dmChannel } from './store.js';
 import { Net } from './net.js';
 import * as D from './directory.js';
 import { DEFAULT_FLAG_RE, findFlags } from './tools/common.js';
@@ -245,6 +245,15 @@ export const app = {
         toast([txt, op.d.note ? ': ' + op.d.note : '', ' ', h('button.sm', { onclick: () => ch && this.go('ctfs', { id: ch.ctf, chal: ch.id }) }, 'Ver reto')], 'err', 9000);
         this.desktopNotify(txt, op.d.note || 'Abre el reto para ver en qué se atoró');
       }
+      if (op.k === 'dm' && op.d?.to === this.me && op.a !== this.me) {
+        const ch = dmChannel(op.a, op.d.to);
+        if (this.view === 'chat' && this.current?.channel === ch && !document.hidden) continue;
+        const p = this.store.dmPlain.get(op.id);
+        const body = p?.text || (p?.file?.voice ? 'Nota de voz' : p?.file ? 'Archivo adjunto' : 'Mensaje cifrado');
+        toast([h('b', this.name(op.a)), ' te escribió en privado: ', h('i', String(body).slice(0, 80)), ' ', h('button.sm', { onclick: () => this.openChannel(ch, op.id) }, 'Ver')], 'info', 8000);
+        this.desktopNotify(`${this.name(op.a)} · mensaje directo`, body);
+        continue;
+      }
       if (op.k === 'msg' && op.a !== this.me && this.mentionsMe(op.d.text)) {
         const where = this.channelName(op.d.ch);
         toast([`${this.name(op.a)} te mencionó en ${where}: `, h('i', String(op.d.text).slice(0, 80)), ' ', h('button.sm', { onclick: () => this.openChannel(op.d.ch, op.id) }, 'Ver')], 'info', 8000);
@@ -258,8 +267,14 @@ export const app = {
     if (!this.settings.notify || !('Notification' in window) || Notification.permission !== 'granted' || (!document.hidden && !always)) return;
     try { new Notification(title, { body: String(body).slice(0, 140), tag: 'tl' }); } catch {}
   },
+  // ---- Mensajes directos
+  dmChannel(u) { return dmChannel(this.me, u); },
+  dmPeer(ch) { const [a, b] = ch.slice(3).split('|'); return a === this.me ? b : a; },
+  sendDm(ch, payload) { return this.store.sendDm(this.dmPeer(ch), payload); },
+
   channelName(ch) {
     if (ch === 'general') return '# general';
+    if (ch.startsWith('dm:')) return 'Mensaje directo · ' + this.name(this.dmPeer(ch));
     if (ch.startsWith('ctf:')) return '# ' + (this.store.state.ctfs.get(ch.slice(4))?.name || 'ctf');
     if (ch.startsWith('chal:')) return 'Reto · ' + (this.store.state.chals.get(ch.slice(5))?.name || 'reto');
     return ch;
@@ -395,7 +410,9 @@ export const app = {
       const on = u === this.me || online.has(u);
       const w = workingOn[u], v = viewing[u];
       const helpC = [...st.chals.values()].find((c) => !c.deleted && c.status !== 'solved' && c.help?.[u]);
-      return h('div.member', h('span.dot' + (on ? '.on' : '')), h('div', h('span', { style: { color: m.color } }, m.name), m.role === 'admin' ? h('span.star', { title: 'Admin' }, icon('star')) : null, u === this.me ? h('span.mut', ' (tú)') : null,
+      const dmUnread = u === this.me ? 0 : this.unread(dmChannel(this.me, u));
+      return h('div.member' + (u === this.me ? '' : '.dmable'), u === this.me ? {} : { title: 'Enviar mensaje directo', onclick: (e) => { if (!e.target.closest('.helpme')) this.go('chat', { channel: dmChannel(this.me, u) }); } },
+        h('span.dot' + (on ? '.on' : '')), dmUnread ? h('span.badge.dmbadge', dmUnread) : null, h('div', h('span', { style: { color: m.color } }, m.name), m.role === 'admin' ? h('span.star', { title: 'Admin' }, icon('star')) : null, u === this.me ? h('span.mut', ' (tú)') : null,
         helpC ? h('small.working.helpme', { title: 'Pide ayuda', onclick: () => this.go('ctfs', { id: helpC.ctf, chal: helpC.id }) }, icon('warning'), ' ayuda en ', helpC.name)
           : v ? h('small.mut.working', { title: 'Está viendo este reto' }, icon('eye'), ' ', v.name) : w ? h('small.mut.working', { title: 'Trabajando en' }, icon('puzzle'), ' ', w.name) : null));
     }));

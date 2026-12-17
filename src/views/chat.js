@@ -2,7 +2,7 @@ import { icon } from '../icons.js';
 import { h, toast, confirmBox, fmtTime, fmtDate, richText, pickFile, copy } from '../ui.js';
 import { avatar } from '../app.js';
 import { fileGet, filePut } from '../db.js';
-import { sha256Hex } from '../crypto.js';
+import { sha256Hex, sealFile, openFile } from '../crypto.js';
 import { fmtSize } from '../tools/common.js';
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -68,6 +68,8 @@ function renderMsg(app, m, cont, ctfId, cards, { byId, onReply, scrollTo }) {
   const body = h('div.body',
     cont ? null : h('div', h('span.who', { style: { color: mem.color } }, mem.name), h('small.mut', fmtTime(m.t))),
     m.reply ? h('div.quote', { title: 'Ir al mensaje', onclick: () => scrollTo?.(m.reply) }, icon('reply'), h('b', orig ? app.name(orig.a) : '…'), h('span', snippet(orig))) : null,
+    m.locked ? h('i.mut.lockedmsg', icon('lock'), ' Mensaje cifrado: se abre en cuanto llegue el directorio completo') :
+    m.bad ? h('i.mut.lockedmsg', icon('warning'), ' No se pudo descifrar este mensaje') :
     m.deleted ? h('i.mut', 'mensaje eliminado') : h('div.txt' + (!m.deleted && m.a !== app.me && app.mentionsMe(m.text) ? '.mentioned' : ''), richText(m.text, { mention: mentionKind })),
     m.file ? (cards.get(m.id) || cards.set(m.id, fileCard(app, m.file)).get(m.id)) : null,
     !m.deleted && m.text ? app.flagsIn(m.text, ctfId).map((f) => h('span.flaghit', icon('flag'), h('span.fv', f), h('button.sm', { onclick: () => app.addFlagDialog({ ctf: ctfId, flag: f }) }, icon('plus'), 'Registrar'), h('button.sm', { onclick: () => copy(f, 'Flag copiada') }, icon('copy'), 'Copiar'))) : null,
@@ -75,7 +77,7 @@ function renderMsg(app, m, cont, ctfId, cards, { byId, onReply, scrollTo }) {
   const picker = h('div.rpicker', Object.entries(REACT_ICONS).map(([k, [ic, label]]) => h('button.icon.sm', { title: label, onclick: () => { picker.classList.remove('open'); const mine = !!reacts[k]?.[app.me]; app.store.create('react', { msg: m.id, k, on: !mine }); } }, icon(ic))));
   const actions = m.deleted ? h('div.actions') : h('div.actions',
     onReply ? h('button.icon.sm', { title: 'Responder', onclick: () => onReply(m) }, icon('reply')) : null,
-    h('span.rwrap', h('button.icon.sm', { title: 'Reaccionar', onclick: (e) => { e.stopPropagation(); document.querySelectorAll('.rpicker.open').forEach((p) => p !== picker && p.classList.remove('open')); picker.classList.toggle('open'); } }, icon('smile')), picker),
+    m.dm ? null : h('span.rwrap', h('button.icon.sm', { title: 'Reaccionar', onclick: (e) => { e.stopPropagation(); document.querySelectorAll('.rpicker.open').forEach((p) => p !== picker && p.classList.remove('open')); picker.classList.toggle('open'); } }, icon('smile')), picker),
     m.a === app.me ? h('button.icon.sm', { title: 'Eliminar', onclick: async () => { if (await confirmBox('¿Eliminar este mensaje?')) app.store.create('msg.del', { id: m.id }); } }, icon('trash')) : null);
   return h('div.msg' + (cont ? '.cont' : ''), { 'data-id': m.id, title: new Date(m.t).toLocaleString('es-MX') }, avatar(m.a), body, actions);
 }
@@ -99,7 +101,11 @@ export function fileCard(app, meta) {
   const card = h('div.filecard');
   if (meta.voice) card.classList.add('voicecard');
   const draw = async () => {
-    const rec = await fileGet(meta.hash);
+    let rec = await fileGet(meta.hash);
+    if (rec && meta.k) {
+      try { rec = { ...rec, blob: new Blob([await openFile(new Uint8Array(await rec.blob.arrayBuffer()), meta.k, meta.iv)], { type: meta.type || '' }) }; }
+      catch { card.replaceChildren(h('i.mut', icon('warning'), ' No se pudo descifrar el archivo')); return; }
+    }
     const isImg = /^image\//.test(meta.type || '');
     const isAudio = /^audio\//.test(meta.type || '');
     if (meta.voice) {
@@ -116,7 +122,7 @@ export function fileCard(app, meta) {
       }
       return;
     }
-    const info = h('div', h('div.fname', icon('clip'), h('b', meta.name)), h('small.mut', fmtSize(meta.size) + ' · sha256 ' + meta.hash.slice(0, 12) + '…'));
+    const info = h('div', h('div.fname', icon(meta.k ? 'lock' : 'clip'), h('b', meta.name)), h('small.mut', fmtSize(meta.size) + (meta.k ? ' · cifrado de extremo a extremo' : ' · sha256 ' + meta.hash.slice(0, 12) + '…')));
     if (rec) {
       const url = URL.createObjectURL(rec.blob);
       card.replaceChildren(h('div.col', isImg ? h('img', { src: url, alt: meta.name }) : null, isAudio ? audioPlayer(rec.blob, meta) : null, info,
@@ -130,7 +136,7 @@ export function fileCard(app, meta) {
         try { await app.net.fetchFile(meta, (p) => { btn.textContent = `Descargando ${Math.round(p * 100)}%`; }); draw(); }
         catch (e) { btn.disabled = false; btn.textContent = 'Reintentar'; toast(e.message, 'err'); }
       };
-      if (meta.size < 8 * 1024 * 1024 && app.net?.peers.size) fetchIt();
+      if ((meta.esize || meta.size) < 8 * 1024 * 1024 && app.net?.peers.size) fetchIt();
     }
   };
   draw();
@@ -157,6 +163,11 @@ export function composer(app, ch, { placeholder = 'Escribe un mensaje…  (Enter
     if (replyTo) d.reply = replyTo.id;
     setReply(null);
     app.setPresence({ typing: null });
+    if (ch.startsWith('dm:')) {
+      try { await app.sendDm(ch, { text, reply: d.reply || null }); }
+      catch (e) { ta.value = text; autosize(); toast(e.message, 'err', 5000); }
+      return;
+    }
     await app.store.create('msg', d);
   };
   // Autocompletado de @menciones
@@ -213,6 +224,15 @@ export function composer(app, ch, { placeholder = 'Escribe un mensaje…  (Enter
 export async function shareFile(app, ch, file, text = '', extra = {}) {
   if (file.size > MAX_FILE) return toast('Máximo 64 MB por archivo', 'err');
   const buf = await file.arrayBuffer();
+  if (ch.startsWith('dm:')) {
+    // En privado el archivo viaja cifrado: los demás pueden guardarlo y reenviarlo, pero no abrirlo.
+    const { ct, k, iv } = await sealFile(new Uint8Array(buf));
+    const hash = await sha256Hex(ct);
+    await filePut({ hash, name: 'cifrado.bin', type: 'application/octet-stream', size: ct.length, blob: new Blob([ct]) });
+    try { await app.sendDm(ch, { text, file: { hash, name: file.name, size: file.size, esize: ct.length, type: file.type || '', k, iv, ...extra } }); }
+    catch (e) { toast(e.message, 'err', 5000); }
+    return;
+  }
   const hash = await sha256Hex(buf);
   await filePut({ hash, name: file.name, type: file.type, size: file.size, blob: new Blob([buf], { type: file.type }) });
   await app.store.create('msg', { ch, text, file: { hash, name: file.name, size: file.size, type: file.type || '', ...extra } });
@@ -229,25 +249,41 @@ export function chatView(app, params) {
 
   const channels = () => {
     const ctfs = [...app.store.state.ctfs.values()].filter((c) => !c.deleted).sort((a, b) => (b.start || '').localeCompare(a.start || ''));
-    return [['general', '# general'], ...ctfs.map((c) => ['ctf:' + c.id, '# ' + c.name])];
+    return [['general', '# general'], ...ctfs.map((c) => ['ctf:' + c.id, '# ' + c.name]), ...dms().map(([u, ch]) => [ch, app.name(u)])];
+  };
+  // Conversaciones privadas: con quien ya hay mensajes primero (lo más reciente arriba), luego el resto del equipo.
+  const dms = () => {
+    const last = (ch) => { const l = app.store.state.messages.get(ch); return l?.length ? l[l.length - 1].t : 0; };
+    return Object.entries(app.dir.members).filter(([u, m]) => u !== app.me && !m.removed)
+      .map(([u]) => [u, app.dmChannel(u)]).sort((a, b) => last(b[1]) - last(a[1]) || a[0].localeCompare(b[0]));
   };
   const drawChannels = () => {
-    chanEl.replaceChildren(h('small.mut', { style: { padding: '4px 8px', display: 'block' } }, 'CANALES'), ...channels().map(([id, name]) => {
+    const online = app.net?.onlineUsers() || new Set();
+    chanEl.replaceChildren(h('small.mut.chsect', 'CANALES'), ...channels().filter(([id]) => !id.startsWith('dm:')).map(([id, name]) => {
       const n = id === channel ? 0 : app.unread(id);
       const men = id === channel ? 0 : app.unreadMentions(id);
       return h('button' + (id === channel ? '.act' : ''), { onclick: () => select(id) }, icon('hash'), h('span', name.replace(/^# /, '')), men ? h('span.badge.at', { title: 'Te mencionaron' }, '@' + men) : n ? h('span.badge', n) : null);
-    }), h('small.mut', { style: { padding: '12px 8px 0', display: 'block' } }, 'Cada CTF registrado tiene su propio canal.'));
+    }),
+    h('small.mut.chsect', { title: 'Cifrados de extremo a extremo: solo los ven las dos personas' }, 'MENSAJES DIRECTOS ', icon('lock')),
+    ...dms().map(([u, ch]) => {
+      const n = ch === channel ? 0 : app.unread(ch);
+      return h('button.dmbtn' + (ch === channel ? '.act' : ''), { onclick: () => select(ch) }, h('span.dmav', avatar(u, 22), h('span.dot' + (online.has(u) ? '.on' : ''))), h('span', app.name(u)), n ? h('span.badge', n) : null);
+    }));
   };
   const select = (id, focus) => {
     comp?.destroy();
     channel = id; app._lastChannel = id; app.current.channel = id;
     const ctfId = id.startsWith('ctf:') ? id.slice(4) : null;
     const ctf = ctfId && app.store.state.ctfs.get(ctfId);
-    head.replaceChildren(h('h3.chtitle', { style: { margin: 0 } }, icon('hash'), app.channelName(id).replace(/^# /, '')), ctf ? h('button.sm', { onclick: () => app.go('ctfs', { id: ctfId }) }, 'Ver CTF', icon('go')) : null,
+    const peer = id.startsWith('dm:') ? app.dmPeer(id) : null;
+    if (peer) head.replaceChildren(h('h3.chtitle', { style: { margin: 0 } }, avatar(peer, 26), app.name(peer)),
+      h('span.pill.blue', { title: 'Solo ustedes dos pueden leer esta conversación. Los demás ven que se escribieron, pero no qué.' }, icon('lock'), 'Cifrado de extremo a extremo'),
+      h('span.grow'), h('button.sm', { onclick: () => app.addFlagDialog({}) }, icon('flag'), 'Registrar flag'));
+    else head.replaceChildren(h('h3.chtitle', { style: { margin: 0 } }, icon('hash'), app.channelName(id).replace(/^# /, '')), ctf ? h('button.sm', { onclick: () => app.go('ctfs', { id: ctfId }) }, 'Ver CTF', icon('go')) : null,
       ctf?.end ? h('span.pill.clock', { 'data-clock': ctfId }) : null,
       h('span.grow'), h('button.sm', { onclick: () => app.addFlagDialog({ ctf: ctfId }) }, icon('flag'), 'Registrar flag'));
     list = messageList(app, id, { ctfId, onReply: (m) => comp.reply(m), focus });
-    comp = composer(app, id);
+    comp = composer(app, id, peer ? { placeholder: `Mensaje privado para ${app.name(peer)}…  (Enter envía, Shift+Enter salto de línea)` } : undefined);
     typing = typingLine(app, id);
     main.replaceChildren(head, list.el, typing.el, comp.el);
     list.render(true);
@@ -259,6 +295,7 @@ export function chatView(app, params) {
     mount() { select(channel, params.focus); },
     update(kind) {
       if (kind === 'presence') return typing?.update();
+      if (kind === 'peers') drawChannels();
       if (!channels().some(([id]) => id === channel)) return select('general');
       list.render(); if (!document.hidden) app.markRead(channel); drawChannels();
     },
